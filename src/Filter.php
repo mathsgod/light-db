@@ -10,8 +10,8 @@ use Light\Linq\Expressions\ValueExpression;
 /** Structured filter operators for a scalar expression, including SQL functions. */
 final class Filter
 {
-    public static function expression(ValueExpression $expression, mixed $condition): ValueExpression
+    public static function expression(ValueExpression $expression, mixed $condition, ?callable $convertOperand = null): ValueExpression
     {
-        return FilterBuilder::expression($expression, $condition);
+        return FilterBuilder::expression($expression, $condition, convertOperand: $convertOperand);
     }
 }

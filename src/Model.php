@@ -12,6 +12,8 @@ abstract class Model extends Entity
     private ?Database $owner = null;
     private ?EntityMapping $mapping = null;
     private array $original = [];
+    private array $virtualValues = [];
+
     private bool $persisted = false;
     private bool $deleted = false;
     private bool $readOnly = false;
@@ -25,6 +27,23 @@ abstract class Model extends Entity
     }
 
     public function toArray(): array { return $this->jsonSerialize(); }
+
+    public function getVirtualValue(string $name): mixed
+    {
+        return $this->virtualValues[$name] ?? null;
+    }
+
+    /** @internal Query stores non-mapped projection values here. */
+    final public function attachVirtualValues(array $values): void
+    {
+        $this->virtualValues = $values;
+    }
+
+    public function jsonSerialize(): array
+    {
+        $values = parent::jsonSerialize();
+        return $this->virtualValues === [] ? $values : array_diff_key($values, $this->virtualValues);
+    }
 
     /** @return Query<static> */
     public static function Query(\Light\Linq\Expressions\ValueExpression|array|\Closure $where = []): Query

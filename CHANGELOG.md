@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased (2.4)
+
+- Added immutable computed model projections via `Query::withVirtualField()`, with optional filtering and ordering via the corresponding scalar SQL expression. Computed values are separate from mapped properties and available through `Model::getVirtualValue()`.
+- Added `ScalarSqlExpression`, a bounded MySQL expression parser with a caller-supplied column allowlist and bound literals. Applications are responsible for authorizing the supplied column names.
+
 ## v2.3.0 — 2026-11-09
 
 ### Added

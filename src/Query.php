@@ -20,6 +20,46 @@ final class Query implements \IteratorAggregate, \Countable
     private bool $ordered = false;
     private bool $readOnly = false;
     private ?array $ignoredFilters = [];
+    /** @var array<string, array{ValueExpression, bool, bool, ?callable}> */
+    private array $virtualFields = [];
+
+    /** @return self<T> */
+    public function withVirtualField(
+        string $name,
+        ValueExpression $expression,
+        bool $filterable = true,
+        bool $sortable = true,
+        ?callable $convertFilterOperand = null,
+    ): self {
+        if (!preg_match('/\A[a-z][a-z0-9_]{0,63}\z/', $name)
+            || in_array(strtolower($name), array_map('strtolower', $this->mapping->properties), true)) {
+            throw new \InvalidArgumentException('Invalid or conflicting computed field alias.');
+        }
+        $copy = clone $this;
+        $copy->virtualFields[$name] = [$expression, $filterable, $sortable, $convertFilterOperand];
+        return $copy;
+    }
+
+    private function modelRows(): \Light\Linq\Queryable
+    {
+        $members = [];
+        foreach ($this->mapping->properties as $name) {
+            $members[$name] = Expr::field($name);
+        }
+        foreach ($this->virtualFields as $name => [$expression]) {
+            $members[$name] = $expression;
+        }
+        return $this->page()->select(Expr::projection($members));
+    }
+
+    /** @return T */
+    private function hydrateVirtualRow(array $row): Model
+    {
+        /** @var T $model */
+        $model = $this->mapping->hydrate($row);
+        $model->attachVirtualValues(array_intersect_key($row, $this->virtualFields));
+        return $this->attach($model);
+    }
 
     /** @param class-string<T> $class */
     public function __construct(private readonly Database $database, private readonly string $class)
@@ -105,13 +145,19 @@ final class Query implements \IteratorAggregate, \Countable
             throw new \LogicException('A registered callback must return a query for the same Model and Database.');
         }
         if ($this->ignoredFilters === null || $this->ignoredFilters !== []) { $query = $query->ignoreQueryFilters($this->ignoredFilters); }
+        if ($this->virtualFields !== []) {
+            $query = clone $query;
+            $query->virtualFields += $this->virtualFields;
+        }
         return $this->readOnly ? $query->asReadOnly() : $query;
     }
 
     /** @return self<T> */
     public function orderBy(string|ValueExpression $field, bool $descending = false): self
     {
-        $value = is_string($field) ? $this->field($field) : $field;
+        $value = is_string($field)
+            ? (($this->virtualFields[$field][2] ?? false) ? $this->virtualFields[$field][0] : $this->field($field))
+            : $field;
         $copy = clone $this;
         $copy->set = $this->ordered
             ? ($descending ? $this->set->thenByDescending($value) : $this->set->thenBy($value))
@@ -206,6 +252,10 @@ final class Query implements \IteratorAggregate, \Countable
     /** @return T|null */
     public function first(): ?Model
     {
+        if ($this->virtualFields !== []) {
+            $row = $this->modelRows()->firstOrDefault();
+            return $row === null ? null : $this->hydrateVirtualRow($row);
+        }
         $model = $this->page()->firstOrDefault();
         return $model === null ? null : $this->attach($model);
     }
@@ -215,14 +265,26 @@ final class Query implements \IteratorAggregate, \Countable
     public function getIterator(): \Traversable
     {
         // Finish the database result before application code can issue nested queries/writes.
-        foreach ($this->page()->toArray() as $model) { yield $this->attach($model); }
+        yield from $this->toArray();
     }
     public function cursor(): \Generator
     {
+        if ($this->virtualFields !== []) {
+            $rows = $this->modelRows();
+            $provider = $rows->provider();
+            $stream = $provider instanceof \Light\Entity\SqlQueryProvider
+                ? $provider->streamRows($rows->expression())
+                : $rows;
+            foreach ($stream as $row) { yield $this->hydrateVirtualRow($row); }
+            return;
+        }
         foreach ($this->page() as $model) { yield $this->attach($model); }
     }
     public function toArray(): array
     {
+        if ($this->virtualFields !== []) {
+            return array_map($this->hydrateVirtualRow(...), $this->modelRows()->toArray());
+        }
         $models = $this->page()->toArray();
         foreach ($models as $model) { $this->attach($model); }
         return $models;
@@ -257,6 +319,10 @@ final class Query implements \IteratorAggregate, \Countable
             if ($name === '_not') {
                 if (!is_array($condition)) { throw new \InvalidArgumentException('_not requires a condition map.'); }
                 $parts[] = new NotExpression($this->expression($condition)); continue;
+            }
+            if ($this->virtualFields[$name][1] ?? false) {
+                $parts[] = Filter::expression($this->virtualFields[$name][0], $condition, $this->virtualFields[$name][3]);
+                continue;
             }
             $field = $this->field((string)$name);
             $parts[] = FilterBuilder::expression(
