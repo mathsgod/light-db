@@ -8,51 +8,52 @@ transactions through a familiar Model API.
 persistence, and `Query` handles filtering, sorting and pagination. light-entity
 supplies the underlying mapping, change tracking and unit of work.
 
-Upgrading from 1.x: see the [v2 migration guide](docs/migration-v2.md).
+## Install
 
-```php
-use Light\Db\{Database, Model};
-
-// Optional when a DATABASE_DSN or the usual DATABASE_* .env variables are set.
-Database::setDefault(new Database($pdo));
-
-class User extends Model {}
-
-foreach (User::Query() as $user) {
-    echo $user->name;
-}
-
-$user = User::Create(['name' => 'Ada']);
-$user->save();
-
-$user = User::Get(1); // null when missing; named equality conditions also work
-$user->name = 'Mary';
-$user->settings['theme'] = 'dark';
-$user->save();
-$user->delete();
+```sh
+composer require mathsgod/light-db
 ```
 
-## v2.3.0
+Enable the PDO driver for your database. For upgrades, see the
+[v2 migration guide](docs/migration-v2.md) and [changelog](CHANGELOG.md).
 
-Adds `Filter::expression()` for applying structured filter operators to SQL
-functions and other scalar expressions. Query's mapped-column filters share the
-same operator builder while retaining metadata validation and value conversion.
-See [expression filtering](#filtering-sql-functions-and-other-expressions) and
-[the changelog](CHANGELOG.md).
+## Quick start
 
-## v2.2.1
+Start with an existing MySQL database named `app` and a table named `User`
+with an auto-increment primary key `id` and a `name` column. Enable
+`pdo_mysql` and set your database credentials.
 
-v2.2.0 inadvertently reintroduced deferred Model writes inside transactions.
-v2.2.1 restores immediate `save()`/`delete()`: generated IDs/defaults
-are available inside the callback, and Model, Query bulk and raw PDO writes on the
-same connection commit or roll back together. The published v2.2.0 tag is unchanged.
-See [the changelog](CHANGELOG.md) and [transaction migration guidance](docs/migration-v2.md#7-group-immediate-model-writes-with-transaction).
+```php
+require 'vendor/autoload.php';
 
-## v2.1.0
+use Light\Db\{Database, Model};
 
-Requires light-entity `^1.2` and its transitive light-linq `^1.2` dependency.
-Adds translated query closures and native LIKE expression filters.
-See [CHANGELOG](CHANGELOG.md).
+$pdo = new PDO('mysql:host=127.0.0.1;dbname=app;charset=utf8mb4', 'username', 'password');
+Database::setDefault(new Database($pdo));
+
+final class User extends Model {}
+
+$user = User::Create(['name' => 'Ada']);
+$user->save(); // Insert the record and load its generated ID.
+
+$user = User::Get($user->id);
+if ($user !== null) {
+    echo $user->name;
+    $user->name = 'Mary';
+    $user->save();
+    $user->delete();
+}
+```
+
+For SQLite, enable `pdo_sqlite` and use `new PDO('sqlite:app.sqlite')` with
+the same table schema. You can also configure the default connection through
+`DATABASE_DSN` or the `DATABASE_*` environment variables.
+
+- [Map a Model to your table](#conventions-and-metadata)
+- [Filter, sort, and paginate](#querying)
+- [Add computed values to a query](#virtual-fields)
+- [Save related writes in one transaction](#persistence-boundaries)
+- [Run the test suites](#tests)
 
 ## Conventions and metadata
 
@@ -204,6 +205,41 @@ Normal `foreach` materializes the result before yielding, allowing nested reads
 and per-row `save()`. Explicit `cursor()` streams instead; MySQL's active
 unbuffered result prevents other queries on that connection until it is closed.
 
+## Virtual fields
+
+`withVirtualField()` adds a computed value to a Model query. This API is
+available in the upcoming `light-db` 2.4 release. For example, on a
+`Product` table with a numeric `price` column:
+
+```php
+use Light\Db\ScalarSqlExpression;
+
+$expression = ScalarSqlExpression::compile('price * 2', ['price']);
+$query = Product::Query()
+    ->withVirtualField('double_price', $expression)
+    ->filters(['double_price' => ['gte' => 100]])
+    ->sort('double_price:desc');
+
+$total = $query->count();
+foreach ($query->limit(25) as $product) {
+    echo $product->getVirtualValue('double_price');
+}
+```
+
+The filter and sort apply before pagination. The total counts all matching
+rows. Virtual values are stored separately from mapped attributes and excluded
+from persistence. Use `filterable: false` or `sortable: false` when a computed
+value should only be returned.
+
+With `light-entity` 1.5 or later in the 1.x series, Model reads use named
+projection aliases for filtering and sorting. With an older compatible version,
+`light-db` applies the scalar expression directly to the filter and sort. The
+calling API is the same.
+
+For a database-defined generated column, create it in the schema. Schema
+discovery maps it as a read-only column that you can read as a normal Model
+attribute.
+
 ## Custom filters and ordering
 
 ```php
@@ -267,6 +303,43 @@ Mapped-column `Query::filters()` keeps its existing metadata validation and
 value conversion, including converting escaped LIKE patterns exactly once.
 String convenience operators escape literal `%`, `_` and `!`; `like` accepts
 a pattern with `!` as the explicit escape character.
+
+## Global query filters
+
+Model definitions are registered through the native light-entity
+`onModelCreating()`/ModelBuilder pipeline:
+
+```php
+class User extends \Light\Db\Model
+{
+    protected static function queryFilterDefinitions(): array
+    {
+        return [
+            'softDelete' => \Light\Linq\Expr::eq(\Light\Linq\Expr::field('is_deleted'), 0),
+            // Resolve application request state when the query executes:
+            'tenant' => fn () => ['tenant_id' => CurrentTenant::id()],
+        ];
+    }
+}
+
+User::Query()->toArray(); // Both filters apply.
+User::Query()->asReadOnly()->toArray(); // Same filters, no Model snapshots.
+User::Query()->ignoreQueryFilters(['softDelete'])->toArray(); // Keep tenant scope.
+User::Query()->ignoreQueryFilters()->toArray(); // Disable all query filters.
+```
+
+Filters affect Get, query reads, count/aggregates, cursor and bulk update/delete.
+They use ordinary compiler parameter binding and converter rules. Ignoring filters
+is query-local, accumulates named exclusions and preserves read-only behavior.
+Registered filter/order callbacks returning a fresh Query retain those scopes.
+Existing RegisterFilter/filterDefinitions remain explicitly selected search filters;
+queryFilterDefinitions are automatic predicates. Native saveChanges semantics are
+unchanged: an explicitly loaded writable Model can save its changes even if it was
+loaded by ignoring a filter. Soft-delete writes require separate application logic.
+
+`CurrentTenant` above represents your application's tenant resolver. Ordinary
+queries without queryFilterDefinitions retain their existing behavior. Full native
+filter and relationship semantics are documented in light-entity's README.
 
 ## Read-only queries
 
@@ -343,6 +416,23 @@ integration, joins/projection wrappers, legacy `wasChanged()`/audit hooks and
 schema-management wrappers are not provided by the light-db 2 API.
 The old Laminas Query/Predicate API is intentionally not emulated.
 
+### Persistence extension hook
+
+Model subclasses may override `protected function afterPersistence(bool $deleted): void`
+to run work after a successful write commits. Transactions queue hooks until the
+outer commit, after all participating Models have accepted their saved state.
+Hooks do not run for failed writes or rolled-back transactions. A hook exception
+propagates after the database commit; it does not roll back data. External writes
+made by a hook are not part of the original transaction. The protected
+`database()` accessor returns the
+Database bound to that Model, even if the application changes its default.
+
+`filters()` also accepts a list of condition maps, combined with AND, for example
+`filters([['age' => ['gte' => 18]], ['name' => ['contains' => 'ar']]])`.
+Empty maps are ignored, so the frontend placeholder `filters([[]])` leaves the
+query unchanged. Nested lists and registered filters follow the same rules;
+non-array list members are rejected.
+
 ## Read-path optimization
 
 For conventional dynamic Models, hydration already produces validated model
@@ -400,57 +490,3 @@ To check isolation with a reproducible shuffled order:
 vendor/bin/phpunit --order-by=random --random-order-seed=20261104
 composer test:mysql -- --order-by=random --random-order-seed=20261104
 ```
-
-## Global query filters
-
-Model definitions are registered through the native light-entity
-`onModelCreating()`/ModelBuilder pipeline:
-
-```php
-class User extends \Light\Db\Model
-{
-    protected static function queryFilterDefinitions(): array
-    {
-        return [
-            'softDelete' => \Light\Linq\Expr::eq(\Light\Linq\Expr::field('is_deleted'), 0),
-            // Resolve application request state when the query executes:
-            'tenant' => fn () => ['tenant_id' => CurrentTenant::id()],
-        ];
-    }
-}
-
-User::Query()->toArray(); // Both filters apply.
-User::Query()->asReadOnly()->toArray(); // Same filters, no Model snapshots.
-User::Query()->ignoreQueryFilters(['softDelete'])->toArray(); // Keep tenant scope.
-User::Query()->ignoreQueryFilters()->toArray(); // Disable all query filters.
-```
-
-Filters affect Get, query reads, count/aggregates, cursor and bulk update/delete.
-They use ordinary compiler parameter binding and converter rules. Ignoring filters
-is query-local, accumulates named exclusions and preserves read-only behavior.
-Registered filter/order callbacks returning a fresh Query retain those scopes.
-Existing RegisterFilter/filterDefinitions remain explicitly selected search filters;
-queryFilterDefinitions are automatic predicates. Native saveChanges semantics are
-unchanged: an explicitly loaded writable Model can save its changes even if it was
-loaded by ignoring a filter. Soft-delete writes require separate application logic.
-
-`CurrentTenant` above represents your application's tenant resolver. Ordinary
-queries without queryFilterDefinitions retain their existing behavior. Full native
-filter and relationship semantics are documented in light-entity's README.
-
-### Persistence extension hook
-
-Model subclasses may override `protected function afterPersistence(bool $deleted): void`
-to run work after a successful write commits. Transactions queue hooks until the
-outer commit, after all participating Models have accepted their saved state.
-Hooks do not run for failed writes or rolled-back transactions. A hook exception
-propagates after the database commit; it does not roll back data. External writes
-made by a hook are not part of the original transaction. The protected
-`database()` accessor returns the
-Database bound to that Model, even if the application changes its default.
-
-`filters()` also accepts a list of condition maps, combined with AND, for example
-`filters([['age' => ['gte' => 18]], ['name' => ['contains' => 'ar']]])`.
-Empty maps are ignored, so the frontend placeholder `filters([[]])` leaves the
-query unchanged. Nested lists and registered filters follow the same rules;
-non-array list members are rejected.
