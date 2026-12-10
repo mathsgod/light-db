@@ -59,7 +59,9 @@ abstract class Model extends Entity
 
     public static function Get(int|string|array|null $key): ?static
     {
-        return $key === null ? null : static::Query()->find($key);
+        /** @var static|null $model */
+        $model = $key === null ? null : static::Query()->find($key);
+        return $model;
     }
 
     public static function Create(array $attributes = []): static

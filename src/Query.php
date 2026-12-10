@@ -16,6 +16,8 @@ final class Query implements \IteratorAggregate, \Countable
     private DbSet $set;
     // Bulk writes and aggregates use the entity set. Model reads can compose on named projections.
     private ?DbSet $projectionSource;
+    /** @var (\Closure(ValueExpression, \Light\Linq\Expressions\ProjectionExpression): ValueExpression)|null */
+    private readonly ?\Closure $resolveProjectionAliases;
     /** @var list<ValueExpression> */
     private array $projectionFilters = [];
     /** @var list<array{ValueExpression, bool}> */
@@ -93,7 +95,21 @@ final class Query implements \IteratorAggregate, \Countable
     {
         $this->mapping = $database->metadata($class);
         $this->set = $database->set($class);
-        $this->projectionSource = method_exists(SqlQueryCompiler::class, 'resolveProjectionAliases') ? $this->set : null;
+        $resolver = SqlQueryCompiler::class . '::resolveProjectionAliases';
+        // The method is optional when running with a pre-1.5 light-entity.
+        $this->resolveProjectionAliases = $this->optionalAliasResolver($resolver);
+        $this->projectionSource = $this->resolveProjectionAliases === null ? null : $this->set;
+    }
+
+    /** @return (\Closure(ValueExpression, \Light\Linq\Expressions\ProjectionExpression): ValueExpression)|null */
+    private function optionalAliasResolver(string $resolver): ?\Closure
+    {
+        if (!is_callable($resolver)) {
+            return null;
+        }
+        /** @var \Closure(ValueExpression, \Light\Linq\Expressions\ProjectionExpression): ValueExpression $callback */
+        $callback = \Closure::fromCallable($resolver);
+        return $callback;
     }
 
     /** Skip Model snapshots and prohibit persistence through this query and its results. @return self<T> */
@@ -117,11 +133,11 @@ final class Query implements \IteratorAggregate, \Countable
     public function where(ValueExpression|array|\Closure $condition): self
     {
         $copy = clone $this;
-        if (is_array($condition) && $this->projectionSource !== null && $this->virtualFields !== []) {
+        if (is_array($condition) && $this->projectionSource !== null && $this->resolveProjectionAliases !== null && $this->virtualFields !== []) {
             $predicate = $this->expression($condition, useAliases: true);
             $copy->projectionFilters[] = $this->mapping->convertPredicate($predicate);
             $members = array_map(static fn (array $field): ValueExpression => $field[0], $this->virtualFields);
-            $copy->set = $this->set->where(SqlQueryCompiler::resolveProjectionAliases($predicate, Expr::projection($members)));
+            $copy->set = $this->set->where(($this->resolveProjectionAliases)($predicate, Expr::projection($members)));
         } else {
             $predicate = is_array($condition) ? $this->expression($condition) : $condition;
             $copy->set = $this->set->where($predicate);
