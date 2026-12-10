@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Light\Db;
 
 use Light\Entity\{DbSet, EntityMapping};
-use Light\Entity\Sql\NotExpression;
+use Light\Entity\Sql\{NotExpression, RawSqlValueExpression, SqlQueryCompiler};
 use Light\Db\Internal\FilterBuilder;
 use Light\Linq\{Enumerable, Expr, IEnumerable};
 use Light\Linq\Expressions\ValueExpression;
@@ -14,6 +14,12 @@ use Light\Linq\Expressions\ValueExpression;
 final class Query implements \IteratorAggregate, \Countable
 {
     private DbSet $set;
+    // Bulk writes and aggregates use the entity set. Model reads can compose on named projections.
+    private ?DbSet $projectionSource;
+    /** @var list<ValueExpression> */
+    private array $projectionFilters = [];
+    /** @var list<array{ValueExpression, bool}> */
+    private array $projectionOrder = [];
     private EntityMapping $mapping;
     private ?int $limit = null;
     private int $offset = 0;
@@ -36,6 +42,10 @@ final class Query implements \IteratorAggregate, \Countable
             throw new \InvalidArgumentException('Invalid or conflicting computed field alias.');
         }
         $copy = clone $this;
+        if (isset($this->virtualFields[$name])) {
+            // Existing conditions can still refer to the previous formula.
+            $copy->projectionSource = null;
+        }
         $copy->virtualFields[$name] = [$expression, $filterable, $sortable, $convertFilterOperand];
         return $copy;
     }
@@ -49,7 +59,24 @@ final class Query implements \IteratorAggregate, \Countable
         foreach ($this->virtualFields as $name => [$expression]) {
             $members[$name] = $expression;
         }
-        return $this->page()->select(Expr::projection($members));
+        $projection = Expr::projection($members);
+        if ($this->projectionSource === null) {
+            return $this->page()->select($projection);
+        }
+
+        $rows = $this->projectionSource->select($projection);
+        foreach ($this->projectionFilters as $predicate) {
+            $rows = $rows->where($predicate);
+        }
+        foreach ($this->projectionOrder as $index => [$value, $descending]) {
+            $rows = $index === 0
+                ? ($descending ? $rows->orderByDescending($value) : $rows->orderBy($value))
+                : ($descending ? $rows->thenByDescending($value) : $rows->thenBy($value));
+        }
+        if ($this->offset > 0) {
+            $rows = $rows->skip($this->offset);
+        }
+        return $this->limit === null ? $rows : $rows->take($this->limit);
     }
 
     /** @return T */
@@ -66,6 +93,7 @@ final class Query implements \IteratorAggregate, \Countable
     {
         $this->mapping = $database->metadata($class);
         $this->set = $database->set($class);
+        $this->projectionSource = method_exists(SqlQueryCompiler::class, 'resolveProjectionAliases') ? $this->set : null;
     }
 
     /** Skip Model snapshots and prohibit persistence through this query and its results. @return self<T> */
@@ -79,6 +107,7 @@ final class Query implements \IteratorAggregate, \Countable
     {
         $copy = clone $this;
         $copy->set = $this->set->ignoreQueryFilters($names);
+        $copy->projectionSource = $this->projectionSource?->ignoreQueryFilters($names);
         $copy->ignoredFilters = $names === null || $this->ignoredFilters === null ? null : array_values(array_unique([...$this->ignoredFilters, ...$names]));
         return $copy;
     }
@@ -88,13 +117,24 @@ final class Query implements \IteratorAggregate, \Countable
     public function where(ValueExpression|array|\Closure $condition): self
     {
         $copy = clone $this;
-        $copy->set = $this->set->where(is_array($condition) ? $this->expression($condition) : $condition);
+        if (is_array($condition) && $this->projectionSource !== null && $this->virtualFields !== []) {
+            $predicate = $this->expression($condition, useAliases: true);
+            $copy->projectionFilters[] = $this->mapping->convertPredicate($predicate);
+            $members = array_map(static fn (array $field): ValueExpression => $field[0], $this->virtualFields);
+            $copy->set = $this->set->where(SqlQueryCompiler::resolveProjectionAliases($predicate, Expr::projection($members)));
+        } else {
+            $predicate = is_array($condition) ? $this->expression($condition) : $condition;
+            $copy->set = $this->set->where($predicate);
+            $copy->projectionSource = $this->projectionSource?->where($predicate);
+        }
         return $copy;
     }
     /** @return self<T> */
     public function whereRaw(string $sql, array $parameters = []): self
     {
-        $copy = clone $this; $copy->set = $this->set->whereRaw($sql, $parameters); return $copy;
+        $copy = clone $this; $copy->set = $this->set->whereRaw($sql, $parameters);
+        $copy->projectionSource = $this->projectionSource?->whereRaw($sql, $parameters);
+        return $copy;
     }
 
     /** @return self<T> */
@@ -103,6 +143,7 @@ final class Query implements \IteratorAggregate, \Countable
         if (is_array($values)) { return $this->where([$field => ['in' => $values]]); }
         $copy = clone $this;
         $copy->set = $this->set->whereIn($this->field($field), $values);
+        $copy->projectionSource = $this->projectionSource?->whereIn($this->field($field), $values);
         return $copy;
     }
 
@@ -112,6 +153,7 @@ final class Query implements \IteratorAggregate, \Countable
         if (is_array($values)) { return $this->where([$field => ['notIn' => $values]]); }
         $copy = clone $this;
         $copy->set = $this->set->whereNotIn($this->field($field), $values);
+        $copy->projectionSource = $this->projectionSource?->whereNotIn($this->field($field), $values);
         return $copy;
     }
 
@@ -162,6 +204,9 @@ final class Query implements \IteratorAggregate, \Countable
         $copy->set = $this->ordered
             ? ($descending ? $this->set->thenByDescending($value) : $this->set->thenBy($value))
             : ($descending ? $this->set->orderByDescending($value) : $this->set->orderBy($value));
+        if ($this->projectionSource !== null) {
+            $copy->projectionOrder[] = [is_string($field) ? Expr::field($field) : $value, $descending];
+        }
         $copy->ordered = true;
         return $copy;
     }
@@ -173,6 +218,9 @@ final class Query implements \IteratorAggregate, \Countable
         $copy->set = $this->ordered
             ? $this->set->thenByRaw($sql, $parameters, $descending)
             : $this->set->orderByRaw($sql, $parameters, $descending);
+        if ($this->projectionSource !== null) {
+            $copy->projectionOrder[] = [new RawSqlValueExpression($sql, $parameters), $descending];
+        }
         $copy->ordered = true;
         return $copy;
     }
@@ -307,21 +355,21 @@ final class Query implements \IteratorAggregate, \Countable
         if (!in_array($name, $this->mapping->properties, true)) { throw new \InvalidArgumentException('Unknown column: '.$name); }
         return Expr::field($name);
     }
-    private function expression(array $filter): ValueExpression
+    private function expression(array $filter, bool $useAliases = false): ValueExpression
     {
         $parts = [];
         foreach ($filter as $name => $condition) {
             if (in_array($name, ['_and','_or'], true)) {
                 if (!is_array($condition) || !array_is_list($condition)) { throw new \InvalidArgumentException('Logical groups require a list of condition maps.'); }
-                $parts[] = FilterBuilder::combine(array_map(fn (array $f) => $this->expression($f), $condition), $name === '_and');
+                $parts[] = FilterBuilder::combine(array_map(fn (array $f) => $this->expression($f, $useAliases), $condition), $name === '_and');
                 continue;
             }
             if ($name === '_not') {
                 if (!is_array($condition)) { throw new \InvalidArgumentException('_not requires a condition map.'); }
-                $parts[] = new NotExpression($this->expression($condition)); continue;
+                $parts[] = new NotExpression($this->expression($condition, $useAliases)); continue;
             }
             if ($this->virtualFields[$name][1] ?? false) {
-                $parts[] = Filter::expression($this->virtualFields[$name][0], $condition, $this->virtualFields[$name][3]);
+                $parts[] = Filter::expression($useAliases ? Expr::field($name) : $this->virtualFields[$name][0], $condition, $this->virtualFields[$name][3]);
                 continue;
             }
             $field = $this->field((string)$name);
