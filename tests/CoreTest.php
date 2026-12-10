@@ -265,6 +265,49 @@ final class CoreTest extends DatabaseTestCase
         }
     }
 
+    public function testOnUsesTheSpecifiedDatabaseWithoutChangingTheDefault(): void
+    {
+        if ($this->schema !== null) {
+            $other = new PDO(getenv('LIGHT_DB_TEST_DSN'), getenv('LIGHT_DB_TEST_USER') ?: 'root', getenv('LIGHT_DB_TEST_PASSWORD') ?: '');
+            $other->exec('CREATE DATABASE `'.$this->schema.'_other`');
+            $other->exec('USE `'.$this->schema.'_other`');
+        } else {
+            $other = new PDO('sqlite::memory:');
+        }
+
+        try {
+            $identity = $this->schema === null ? 'INTEGER PRIMARY KEY' : 'INT AUTO_INCREMENT PRIMARY KEY';
+            $other->exec("CREATE TABLE User (external_id {$identity}, name VARCHAR(100))");
+            $other->exec("INSERT INTO User VALUES (1, 'Other')");
+            $database = new Database($other);
+            $users = User::on($database);
+
+            self::assertSame('Ada', User::Get(1)->name);
+            self::assertSame('Other', $users->get(1)->name);
+            self::assertSame('Other', $users->query(['external_id' => 1])->first()->name);
+            self::assertNull($users->get(null));
+            self::assertNull($users->get(99));
+
+            $database->transaction(function () use ($users): void {
+                $created = $users->create(['name' => 'New']);
+                $created->save();
+                self::assertSame('New', $users->get(['external_id' => 2])->name);
+            });
+            $record = $users->get(2);
+            $record->name = 'Edited';
+            $record->save();
+            self::assertSame('Edited', $users->get(2)->name);
+            $record->delete();
+            self::assertNull($users->get(2));
+            self::assertSame('Bob', User::Get(2)->name);
+            self::assertSame($this->db, Database::getDefault());
+        } finally {
+            if ($this->schema !== null) {
+                $other->exec('DROP DATABASE `'.$this->schema.'_other`');
+            }
+        }
+    }
+
     public function testWriteGuardsAndInvalidFilters(): void
     {
         $operations=[

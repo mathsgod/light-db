@@ -79,6 +79,26 @@ their original Database binding even if the application changes the default.
 Call `$database->clearMetadata()` after DDL or changing the selected database on
 the same PDO; obtain fresh Models after schema changes.
 
+## Multiple databases
+
+Use `Model::on($database)` to run operations on a specific connection while
+keeping the default database for static Model calls.
+
+```php
+$other = new Database($otherPdo);
+$users = User::on($other);
+
+$user = $users->get(1);
+$matches = $users->query(['name' => 'Mary'])->toArray();
+
+$created = $users->create(['name' => 'Ada']);
+$created->save();
+```
+
+Models loaded or created through `on()` keep that database for subsequent
+`save()` and `delete()` calls. Use `$other->transaction()` to group writes on
+that connection. Each database manages its own transactions.
+
 ## Querying
 
 ```php

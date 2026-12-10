@@ -297,6 +297,22 @@ final class Query implements \IteratorAggregate, \Countable
         $model->attachRecord($this->database, $this->mapping, readOnly: $this->readOnly);
         return $model;
     }
+    /** @internal Shared by the default and explicitly bound Model lookups. @return T|null */
+    public function find(int|string|array $key): ?Model
+    {
+        if (!is_array($key)) {
+            $keys = $this->mapping->keys;
+            if (count($keys) !== 1) {
+                throw new \InvalidArgumentException('Composite keys require a named condition map.');
+            }
+            $key = [$keys[0] => $key];
+        }
+        if ($key === []) {
+            throw new \InvalidArgumentException('Get() requires a key or non-empty condition map.');
+        }
+        return $this->where($key)->first();
+    }
+
     /** @return T|null */
     public function first(): ?Model
     {

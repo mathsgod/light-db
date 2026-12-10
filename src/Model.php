@@ -45,33 +45,26 @@ abstract class Model extends Entity
         return $this->virtualValues === [] ? $values : array_diff_key($values, $this->virtualValues);
     }
 
+    /** @return ModelConnection<static> */
+    final public static function on(Database $database): ModelConnection
+    {
+        return new ModelConnection($database, static::class);
+    }
+
     /** @return Query<static> */
     public static function Query(\Light\Linq\Expressions\ValueExpression|array|\Closure $where = []): Query
     {
-        $query = new Query(Database::getDefault(), static::class);
-        return $where === [] ? $query : $query->where($where);
+        return static::on(Database::getDefault())->query($where);
     }
 
     public static function Get(int|string|array|null $key): ?static
     {
-        if ($key === null) { return null; }
-        $query = static::Query();
-        if (!is_array($key)) {
-            $keys = Database::getDefault()->metadata(static::class)->keys;
-            if (count($keys) !== 1) { throw new \InvalidArgumentException('Composite keys require a named condition map.'); }
-            $key = [$keys[0] => $key];
-        }
-        if ($key === []) { throw new \InvalidArgumentException('Get() requires a key or non-empty condition map.'); }
-        return $query->where($key)->first();
+        return $key === null ? null : static::Query()->find($key);
     }
 
     public static function Create(array $attributes = []): static
     {
-        $model = new static();
-        $database = Database::getDefault();
-        $model->attachRecord($database, $database->metadata(static::class), false);
-        $model->bind($attributes);
-        return $model;
+        return static::on(Database::getDefault())->create($attributes);
     }
 
     public function bind(array|object $attributes): static
