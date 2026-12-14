@@ -62,6 +62,36 @@ final class SelectTest extends DatabaseTestCase
         self::assertSame([['id' => 2, 'name' => 'Bob'], ['id' => 3, 'name' => 'Cara']], $query->toArray());
     }
 
+    public function testStreamRowsReturnsAssociativeRowsAndPreservesQueryOptions(): void
+    {
+        $query = FilteredProjectionUser::Query()->where(['id' => ['gte' => 1]])->orderBy('age');
+        self::assertSame([['id' => 2], ['id' => 1]], iterator_to_array($query->streamRows('id')));
+        self::assertSame(
+            [['name' => 'Ada', 'id' => 1]],
+            iterator_to_array($query->offset(1)->limit(1)->streamRows('name', 'id')),
+        );
+        self::assertSame([], iterator_to_array($query->offset(2)->streamRows('id')));
+    }
+
+    public function testStreamRowsReleasesConnectionWhenIteratorIsDestroyed(): void
+    {
+        $query = ProjectionUser::Query()->orderBy('id');
+        $rows = $query->streamRows('id');
+        foreach ($rows as $row) {
+            self::assertSame(['id' => 1], $row);
+            break;
+        }
+        unset($rows);
+
+        self::assertSame(3, $query->count());
+    }
+
+    public function testStreamRowsRejectsUnknownColumns(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        ProjectionUser::Query()->streamRows('id', 'unknown');
+    }
+
     public static function invalidColumns(): iterable
     {
         yield [[]];

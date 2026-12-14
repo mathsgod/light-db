@@ -1,5 +1,66 @@
 # v1 vs v2: User::Query() → JSON
 
+## Single-record Get
+
+```sh
+python3 benchmarks/query-json/run-get.py 50 10000
+```
+
+The runner seeds an isolated MySQL 8 instance and looks up the same primary
+key in the plain fixture in every mode. Each round runs all four modes in
+random order, each in a fresh PHP process with CLI OPcache disabled.
+
+| Mode | State when the timed Get starts |
+| --- | --- |
+| `cold` | First Get on the initial Database instance |
+| `new-database` | A Get has warmed PHP code, then a new Database instance is created on the same PDO connection |
+| `metadata-ready` | Same as `new-database`, with a separately timed `Database::metadata()` call before Get |
+| `reused-database` | A Get has warmed the same Database instance |
+
+Timing excludes PDO connection setup, Composer bootstrap, Database construction,
+warmup, and record validation. The cold Get still includes lazy class loading.
+MySQL caches carry across samples. The separate metadata timing includes reading
+the schema and building the mapping on a new Database instance after warmup.
+Output includes median and nearest-rank p95 wall time, PDO `query()` and
+`prepare()` call counts, and raw samples in `results-get-10000.json`. PDO call
+counts describe the API calls, while execution time is included in wall time.
+The default port is 33392 and can be overridden with
+`LIGHT_DB_QUERY_BENCH_PORT`.
+
+## Large CSV export
+
+```sh
+python3 benchmarks/query-json/run-export.py 10 100000
+```
+
+The runner uses Linux, Docker Compose, and the native JSON MySQL fixture. It
+exports `user_id`, `name`, and `email` in primary-key order through three paths:
+
+- Normal Model iteration, which materializes the result before the first row.
+- Read-only Model cursor, which streams full Models.
+- Three-column `Query::streamRows()` using the SQL provider's unbuffered row stream.
+
+Each round runs all paths in random order in separate PHP processes. One
+single-row lookup warms the Model mapping before timing. Time to first row
+includes the first `fputcsv()` write to a temporary file. Total time includes
+flushing that file. Output is checked against an independently generated CSV
+checksum. Peak RSS is the whole worker's high-water mark. The PHP heap peak
+is measured from the end of warmup. The runner records per-mode medians and
+raw samples in `results-export-100000.json`. The default port is 33393 and can
+be overridden with `LIGHT_DB_QUERY_BENCH_PORT`.
+
+MySQL 8.0.46 results for 100,000 rows, 10 rounds per path:
+
+| Path | First CSV row (ms) | Total (ms) | Peak worker RSS (MiB) |
+| --- | ---: | ---: | ---: |
+| Normal Model iteration | 701.72 | 960.97 | 252.38 |
+| Read-only Model cursor | 0.91 | 918.00 | 33.00 |
+| Projected row stream | 1.10 | 163.63 | 33.00 |
+
+Every sample produced the expected CSV and made one timed PDO call.
+
+## List query and JSON serialization
+
 Reproduce from the new-major checkout:
 
 ```bash

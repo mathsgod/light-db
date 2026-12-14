@@ -41,7 +41,15 @@ if ($action==='seed') {
     }
     echo json_encode(['rows'=>$count,'mysql'=>$pdo->query('SELECT VERSION()')->fetchColumn()]),"\n"; exit;
 }
-if ($action!=='worker') { throw new InvalidArgumentException('Use seed or worker.'); }
+if ($action === 'get-worker') {
+    require __DIR__.'/get-worker.php';
+    exit;
+}
+if ($action === 'export-worker') {
+    require __DIR__.'/export-worker.php';
+    exit;
+}
+if ($action!=='worker') { throw new InvalidArgumentException('Use seed, worker, get-worker, or export-worker.'); }
 [$variant,$mode,$workload]=[$argv[2],$argv[3],$argv[4]];
 if (!in_array($variant,['old','baseline','new','entity','entity-no-tracking','profile','readonly','laminas'],true) || !in_array($mode,['cold','warm'],true) || !in_array($workload,['plain','json'],true)) {
     throw new InvalidArgumentException('Invalid worker arguments.');

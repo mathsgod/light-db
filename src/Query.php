@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Light\Db;
 
-use Light\Entity\{DbSet, EntityMapping};
+use Light\Entity\{DbSet, EntityMapping, SqlQueryProvider};
 use Light\Entity\Sql\{NotExpression, RawSqlValueExpression, SqlQueryCompiler};
 use Light\Db\Internal\FilterBuilder;
 use Light\Linq\{Enumerable, Expr, IEnumerable};
@@ -302,6 +302,25 @@ final class Query implements \IteratorAggregate, \Countable
         return $this->page()->select($selector);
     }
 
+    /**
+     * Stream selected columns as associative rows of database values.
+     *
+     * @return \Generator<int, array<string, mixed>>
+     */
+    public function streamRows(string ...$columns): \Generator
+    {
+        foreach ($columns as $column) {
+            $this->field($column);
+        }
+        $projection = $this->page()->select(Expr::fields(...$columns));
+        $provider = $projection->provider();
+        if (!$provider instanceof SqlQueryProvider) {
+            throw new \LogicException('Streaming projected rows requires the SQL query provider.');
+        }
+
+        return $provider->streamRows($projection->expression());
+    }
+
     private function page(): DbSet
     {
         $set = $this->offset > 0 ? $this->set->skip($this->offset) : $this->set;
@@ -352,7 +371,7 @@ final class Query implements \IteratorAggregate, \Countable
         if ($this->virtualFields !== []) {
             $rows = $this->modelRows();
             $provider = $rows->provider();
-            $stream = $provider instanceof \Light\Entity\SqlQueryProvider
+            $stream = $provider instanceof SqlQueryProvider
                 ? $provider->streamRows($rows->expression())
                 : $rows;
             foreach ($stream as $row) { yield $this->hydrateVirtualRow($row); }

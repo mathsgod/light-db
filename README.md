@@ -225,6 +225,21 @@ Normal `foreach` materializes the result before yielding, allowing nested reads
 and per-row `save()`. Explicit `cursor()` streams instead; MySQL's active
 unbuffered result prevents other queries on that connection until it is closed.
 
+For CSV exports, `streamRows()` selects only the named columns and yields
+associative rows, including when you select a single column. Values come
+directly from the database driver. The query's filters, order, and pagination
+apply to the streamed rows.
+
+```php
+foreach (User::Query()->orderBy('id')->streamRows('id', 'name') as $row) {
+    fputcsv($output, [$row['id'], $row['name']], escape: '');
+}
+```
+
+On MySQL the result is unbuffered. Finish iteration or release the generator
+before issuing another query on the same connection. If you keep the generator
+in a variable and break out of the loop early, release it with `unset($rows)`.
+
 ## Virtual fields
 
 `withVirtualField()` adds a computed value to a Model query. This API is
