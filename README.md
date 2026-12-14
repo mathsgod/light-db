@@ -243,7 +243,7 @@ in a variable and break out of the loop early, release it with `unset($rows)`.
 ## Virtual fields
 
 `withVirtualField()` adds a computed value to a Model query. This API is
-available in the upcoming `light-db` 2.4 release. For example, on a
+available since `light-db` 2.4. For example, on a
 `Product` table with a numeric `price` column:
 
 ```php

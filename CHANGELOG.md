@@ -1,9 +1,19 @@
 # Changelog
 
-## Unreleased (2.4)
+## v2.4.0 — 2026-12-14
+
+### Added
 
 - Added immutable computed model projections via `Query::withVirtualField()`, with optional filtering and ordering via the corresponding scalar SQL expression. Computed values are separate from mapped properties and available through `Model::getVirtualValue()`.
 - Added `ScalarSqlExpression`, a bounded MySQL expression parser with a caller-supplied column allowlist and bound literals. Applications are responsible for authorizing the supplied column names.
+- Added `Model::on($database)` for queries, lookups, and creation on an explicit database. Models loaded or created through it keep that database binding for subsequent saves and deletes.
+- Added `Query::streamRows(...$columns)` for streaming selected columns as associative rows. It preserves filters, ordering, and pagination, and uses an unbuffered result on MySQL.
+- Added MySQL benchmarks for single-record lookups and large CSV exports.
+
+### Validation
+
+- SQLite and MySQL passed 176 tests and 1,080 assertions each. PHPStan level 5 passed.
+- GitHub Actions passed on PHP 8.3 through 8.6.
 
 ## v2.3.0 — 2026-11-09
 
